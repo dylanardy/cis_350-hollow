@@ -3,7 +3,7 @@ from Locations import Road, EntranceHall, DiningRoom, Study, Basement, Yard, Upp
 from GameMap import GameMap
 from GameState import GameState
 from Items import Inventory
-from GUI import run_gui
+from clues import CLUES
 import time
 
 
@@ -248,7 +248,7 @@ def display_location(game):
 
     if paths:
         for path in paths:
-            print(f"- {game.locations[path].name}")
+            print(f"- {game.get_path_label(path)}")
     else:
         print("No available paths.")
 
@@ -275,33 +275,15 @@ def display_location(game):
 
 
 def display_interactions(game):
-    """Display the interactions available in the current room."""
-
-    # Get the current location object
-    location = game.current_location_obj
-
-    # Get the interactions directly from the Location class
-    interactions = location.get_interaction_spots()
-
-    # Get the interactions already completed in this room
-    completed = game.actions_by_location.get(game.current_location, [])
-
-    # Only display interactions that have not been completed
-    available = [
-        interaction for interaction in interactions
-        if interaction["ID"] not in completed
-        or interaction.get("repeatable", False)
-    ]
-
+    """Show notebook Interaction objects that have not been used."""
+    available = [interaction for interaction in game.get_interactions()
+                 if interaction.repeatable or not game.decision_already_made(interaction.interaction_id)]
     print("\nAvailable interactions:")
-
+    for number, interaction in enumerate(available, 1):
+        print(f"{number}. {interaction.label}")
     if not available:
-        print("Nothing else to investigate.")
-        return
-
-    # Display each interaction with a number
-    for number, interaction in enumerate(available, start=1):
-        print(f"{number}. {interaction['label']}")
+        print("Nothing else to investigate. Movement remains free.")
+    return available
 
 
 
@@ -311,67 +293,21 @@ def display_interactions(game):
 
 
 def perform_interaction(game):
-    """Let the player choose and perform an interaction."""
-
-    # Get the current location object
-    location = game.current_location_obj
-
-    # Get the interactions stored in the Location class
-    interactions = location.get_interaction_spots()
-
-    # Get interactions already completed in this room
-    completed = game.actions_by_location.get(game.current_location, [])
-
-    # Filter out interactions that have already been completed
-    available = [
-        interaction for interaction in interactions
-        if interaction["ID"] not in completed
-        or interaction.get("repeatable", False)
-    ]
-
+    """One atomic call validates, records and executes the selected interaction."""
+    available = display_interactions(game)
     if not available:
-        print("There is nothing else to investigate.")
         return
-
-    # Display the available interactions
-    display_interactions(game)
-
-    # Ask the player to choose an interaction
-    choice = input("\nChoose an interaction: ")
-
-    if not choice.isdigit():
-        print("Please enter a number.")
+    choice = input("\nChoose an interaction (0 to return): ").strip()
+    if choice == '0':
         return
-
-    choice = int(choice)
-
-    # Check that the selected number is valid
-    if not 1 <= choice <= len(available):
+    if not choice.isdigit() or not 1 <= int(choice) <= len(available):
         print("Invalid interaction.")
         return
-
-    # Get the selected interaction
-    interaction = available[choice - 1]
-
-    # Get the interaction's ID
-    interaction_id = interaction["ID"]
-
-    # Record the interaction and check the room's decision limit
-    success = game.record_interaction(
-        interaction_id,
-        message=interaction["description"],
-        repeatable=interaction.get("repeatable", False)
-    )
-
-    if not success:
-        print("You cannot perform this interaction.")
-        return
-
-    # Send the interaction to GameState to execute its behavior
-    game.record_interaction(interaction_id)
-
-    # Display the result of the interaction
+    game.process_interaction(available[int(choice) - 1])
     print("\n" + game.message)
+    if game.navigation_open:
+        move_player(game)
+        game.navigation_open = False
 
 
 # ==================================================
@@ -379,22 +315,78 @@ def perform_interaction(game):
 # ==================================================
 
 def display_inventory(game):
-    """Display the player's collected items."""
-
-    print("\n========== INVENTORY ==========")
+    """Inspect notebook Item objects or use a bandage without spending a decision."""
+    inventory = game.get_inventory()
     game.items.show_inventory()
+    if not inventory:
+        return
+    for number, item in enumerate(inventory, 1):
+        print(f"{number}. {item.name}")
+    choice = input("Select an item to inspect/use (0 to return): ").strip()
+    if choice == '0':
+        return
+    if not choice.isdigit() or not 1 <= int(choice) <= len(inventory):
+        print("Invalid item selection.")
+        return
+    selected = inventory[int(choice) - 1]
+    print(selected.description)
+    game.use_item(selected.item_id)
+    print(game.message)
 
 
 def display_clues(game):
-    """Display all clues discovered by the player."""
+    """Display discovered clues and their descriptions."""
 
-    print("\n========== DISCOVERED CLUES ==========")
+    print("\n========== CLUE JOURNAL ==========")
 
     if not game.clues:
         print("You haven't discovered any clues yet.")
-    else:
-        for clue in sorted(game.clues):
-            print(f"- {clue.replace('_', ' ').title()}")
+        return
+
+    # Convert discovered clue IDs into a list
+    discovered = sorted(game.clues)
+
+    # Display all discovered clues
+    for number, clue_id in enumerate(discovered, start=1):
+        clue = CLUES.get(clue_id)
+
+        if clue:
+            print(f"{number}. {clue['name']}")
+        else:
+            print(f"{number}. {clue_id}")
+
+    # Let the player select a clue
+    choice = input("\nChoose a clue to investigate (0 to return): ")
+
+    if not choice.isdigit():
+        print("Invalid choice.")
+        return
+
+    choice = int(choice)
+
+    if choice == 0:
+        return
+
+    if not 1 <= choice <= len(discovered):
+        print("Invalid clue selection.")
+        return
+
+    # Retrieve the selected clue
+    clue_id = discovered[choice - 1]
+    clue = CLUES.get(clue_id)
+
+    if not clue:
+        print("Clue information could not be found.")
+        return
+
+    # Display the full clue information
+    print("\n========== CLUE DETAILS ==========")
+    print(f"\n{clue['name']}")
+    print("\nDescription:")
+    print(clue['description'])
+
+    print("\nHint:")
+    print(clue['hint'])
 
 
 def display_character(game):
@@ -426,7 +418,7 @@ def move_player(game):
     print("\nWhere would you like to go?")
 
     for number, path in enumerate(paths, start=1):
-        print(f"{number}. {game.locations[path].name}")
+        print(f"{number}. {game.get_path_label(path)}")
 
     choice = input("Choose a destination: ")
 
@@ -466,25 +458,8 @@ def return_to_previous_location(game):
 # ==================================================
 
 def check_ending(game):
-    """
-    Check whether the player has reached an ending.
-
-    This is a temporary example of an escape condition.
-    The actual ending requirements can be expanded later.
-    """
-
-    if game.current_location == "yard":
-
-        # The player must unlock the service gate to escape
-        if game.has_flag("escape_route_discovered"):
-
-            print("\nYou make your way through the service gate.")
-            print("You escape the Blackthorn estate!")
-
-            game.end_game("Escape Ending")
-            return True
-
-    return False
+    """The gameplay state evaluates all endings when their actions are executed."""
+    return game.game_over
 
 
 # ==================================================
@@ -492,74 +467,63 @@ def check_ending(game):
 # ==================================================
 
 def game_loop(game):
-    """
-    Main gameplay loop.
-
-    Continues running until the player exits or reaches an ending.
-    """
-
+    """Console gameplay for notebooks; encounters share the desktop rules."""
     print("\n" + game.message)
-    print(f"\nYou are playing as {game.character.name}.")
+    print(f"You are playing as {game.character.name}.")
+    last_tick = time.monotonic()
 
-    time.sleep(3)
+    def tick():
+        nonlocal last_tick
+        now = time.monotonic()
+        game.update(now - last_tick)
+        last_tick = now
 
-    while game.can_act():
-
-        # Check whether the player has reached an ending
-        if check_ending(game):
-            break
-
-        # Display the current room
+    while game.game_started and not game.game_over:
+        tick()
+        if game.encounter is not None:
+            title, narrative, choices = game.get_encounter()
+            print(f"\n{title}\n{narrative}\nHealth: {game.health}/100")
+            for number, label in enumerate(choices, 1):
+                print(f"{number}. {label}")
+            choice = input("How will you survive? ").strip()
+            if choice.isdigit() and 1 <= int(choice) <= len(choices):
+                game.encounter_choice(int(choice) - 1)
+                print(game.message)
+            else:
+                print("Please choose one of the encounter options.")
+            last_tick = time.monotonic()
+            continue
         display_location(game)
-
-        print("\n========== GAME MENU ==========")
-        print("1. Investigate something")
-        print("2. Move to another location")
-        print("3. Return to previous location")
-        print("4. View inventory")
-        print("5. View discovered clues")
-        print("6. View character")
-        print("7. Quit game")
-
-        choice = input("\nWhat would you like to do? ")
-
-        if choice == "1":
-            perform_interaction(game)
-
-        elif choice == "2":
-            move_player(game)
-
-        elif choice == "3":
-            return_to_previous_location(game)
-
-        elif choice == "4":
-            display_inventory(game)
-
-        elif choice == "5":
-            display_clues(game)
-
-        elif choice == "6":
-            display_character(game)
-
-        elif choice == "7":
-            print("\nYou leave the Blackthorn estate.")
-            game.end_game("Quit")
-            break
-
+        print(f"\nHealth: {game.health}/100  Noise: {game.noise}")
+        print("\n1. Investigate  2. Paths  3. Back  4. Inventory  5. Clue journal  6. Character  7. Quit")
+        choice = input("What would you like to do? ").strip()
+        tick()
+        if game.encounter is not None:
+            continue
+        actions = {'1': perform_interaction, '2': move_player,
+                   '3': return_to_previous_location, '4': display_inventory,
+                   '5': display_clues, '6': display_character}
+        if choice == '7':
+            game.end_game('Quit', title='LEFT BLACKTHORN')
+        elif choice in actions:
+            actions[choice](game)
         else:
             print("Invalid choice. Please try again.")
-
-    if game.ending and game.ending != "Quit":
-        print(f"\nGAME OVER: {game.ending}")
+    if game.ending and game.ending != 'Quit':
+        print(f"\n{game.ending_title}\n{game.ending}")
 
 
 # ==================================================
 # 12. MAIN FUNCTION
 # ==================================================
 
-def main():
-    """Start the Pygame interface."""
-    run_gui(create_game, Characters, check_ending)
+def main(use_gui=True):
+    """Desktop defaults to Pygame; notebooks call main(use_gui=False)."""
+    if use_gui:
+        from GUI import run_gui
+        run_gui(create_game, Characters, check_ending)
+    elif introduction_screen():
+        game_loop(create_game(character_selection()))
 
 
 if __name__ == "__main__":

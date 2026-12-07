@@ -4,6 +4,9 @@ The reference's story outcomes, skill checks and encounter timing live here.
 Pygame rendering and audio remain in GUI.py; this module needs no display.
 """
 from dataclasses import dataclass
+from Items import Inventory, resolve_item
+from Interactions import Interaction
+from clues import CLUES
 
 # Feedback colors are theme keys understood by the GUI.
 CYAN, GOLD, GREEN, RED, MUTED = 'accent', 'highlights', 'status', 'danger', 'second_text'
@@ -25,7 +28,7 @@ SCENES = {'road': {'title': 'The Stranded Car',
                        {'label': 'Footprints',
                         'rect': (330, 355, 175, 190),
                         'hint': 'Bootprints lead from the road toward the estate.',
-                        'action': 'tracks'},
+                        'action': 'footprints'},
                        {'label': 'Gate',
                         'rect': (390, 138, 230, 220),
                         'hint': 'The Blackthorn gate stands open toward the mansion.',
@@ -362,7 +365,7 @@ class GameState:
     def __init__(self, character, map, items, locations):
         self.character = character
         self.gamemap = map
-        self.items = items
+        self.items = items if items is not None else Inventory()
         self.locations = locations
         self.game_started = False
         self.game_over = False
@@ -408,19 +411,14 @@ class GameState:
         return 'chapel' if scene_id == 'chapel_secret' else scene_id
 
     def _configure_world(self):
-        # Populate existing room instances instead of editing Locations.py or GameMap.py.
+        # Locations owns the notebook's Interaction objects and decision limits.
+        # Retain the playable branch graph and optional scene artwork rectangles.
         for scene_id, room in self.locations.items():
-            definition = SCENES.get(scene_id)
-            if definition is None:
-                continue
-            room.name = definition['title']
-            room.description = '\n'.join(definition['description'])
-            room.decision_limit = definition['limit']
-            room.interaction_spots = [
-                {'ID': spot['action'], 'label': spot['label'], 'description': spot['hint'],
-                 'rect': spot['rect']}
-                for spot in definition['hotspots']
-            ]
+            definition = SCENES.get(scene_id, {})
+            rectangles = {spot['action']: spot['rect'] for spot in definition.get('hotspots', [])}
+            for interaction in room.get_interaction_spots():
+                if interaction.rect is None:
+                    interaction.rect = rectangles.get(self.normalize_action_id(interaction.interaction_id))
             room.connected_locations = list(dict.fromkeys(
                 self.normalize_scene_id(route) for route, _ in ROUTES.get(scene_id, ())
             ))
@@ -428,6 +426,16 @@ class GameState:
             self.gamemap.connections = {
                 scene: list(room.connected_locations) for scene, room in self.locations.items()
             }
+
+    @staticmethod
+    def normalize_action_id(action):
+        return 'footprints' if action == 'tracks' else action
+
+    def get_interaction(self, interaction_id):
+        interaction_id = self.normalize_action_id(interaction_id)
+        room = self.current_location_obj
+        return next((interaction for interaction in room.get_interaction_spots()
+                     if self.normalize_action_id(interaction.interaction_id) == interaction_id), None) if room else None
 
     @property
     def current_location(self):
@@ -504,7 +512,7 @@ class GameState:
             room.visited = False
         self.scene = starting_location
         self.visited.add(starting_location)
-        self.decisions = SCENES[starting_location]['limit']
+        self.decisions = self.locations[starting_location].decision_limit
         self.room_remaining[starting_location] = self.decisions
         self.set_feedback('The Blackthorn Gate',
                           'Search the car before entering the house; the woods are still.', GOLD)
@@ -570,7 +578,19 @@ class GameState:
         return flag in self.flags
 
     def add_clue(self, clue):
+        if clue in self.clues:
+            return False
         self.clues.add(clue)
+        return True
+
+    def get_clue_journal(self):
+        return [dict(id=clue_id, **CLUES.get(clue_id, {
+            'name': clue_id.replace('_', ' ').title(),
+            'description': 'No further information has been recorded.', 'hint': ''
+        })) for clue_id in sorted(self.clues)]
+
+    def get_clue_details(self, clue_id):
+        return next((entry for entry in self.get_clue_journal() if entry['id'] == clue_id), None)
 
     def has_clue(self, clue):
         return clue in self.clues
@@ -586,12 +606,83 @@ class GameState:
         scene_id = self.scene if scene_id is None else self.normalize_scene_id(scene_id)
         if scene_id == self.scene:
             return self.decisions
-        return self.room_remaining.get(scene_id, SCENES.get(scene_id, {}).get('limit'))
+        room = self.locations.get(scene_id)
+        return self.room_remaining.get(scene_id, getattr(room, 'decision_limit', None))
 
     def get_interactions(self):
-        return [{'ID': action, 'label': label} for label, action in self.action_cards_for_scene()]
+        room = self.current_location_obj
+        return list(room.get_interaction_spots()) if room else []
+
+    @staticmethod
+    def _rewards(value):
+        return value if isinstance(value, (list, tuple)) else ([] if value is None else [value])
+
+    def _requirements_met(self, group):
+        traits = {key.lower(): value for key, value in self.current_character()['traits'].items()}
+        return (all(traits.get(key.lower(), 0) >= value
+                    for key, value in group.get('requirements', {}).items())
+                and all(self.has_item(item) for item in group.get('required_items', []))
+                and all(self.has_clue(clue) for clue in group.get('required_clues', []))
+                and all(self.has_flag(flag) for flag in group.get('required_flags', [])))
+
+    def can_perform_interaction(self, interaction):
+        base = {name: getattr(interaction, name) for name in
+                ('requirements', 'required_items', 'required_clues', 'required_flags')}
+        return self._requirements_met(base) and (
+            not interaction.any_of or any(self._requirements_met(group) for group in interaction.any_of))
+
+    def process_interaction(self, interaction):
+        """Validate, spend and execute once, then award notebook metadata rewards."""
+        if not self.can_act():
+            return False
+        interaction_id = (interaction.interaction_id if isinstance(interaction, Interaction)
+                          else interaction)
+        interaction = self.get_interaction(interaction_id)
+        if interaction is None:
+            self.set_message('Unknown interaction in this room.')
+            return False
+        action = self.normalize_action_id(interaction.interaction_id)
+        if self.decision_already_made(action):
+            self.show_decision_already_made(action)
+            return False
+        if not self.can_perform_interaction(interaction):
+            self.set_feedback('Requirements Not Met', interaction.failure_message or
+                              'You need more skills, items or evidence for this interaction.', GOLD)
+            return False
+        rewards = self._rewards(interaction.item_reward)
+        if any(resolve_item(reward) is None for reward in rewards):
+            self.set_message('This interaction refers to an unknown item.')
+            return False
+        old_clues = set(self.clues)
+        self.set_feedback(interaction.label, interaction.description)
+        if not self._execute_action(action):
+            return False
+        if self.health <= 0 and not self.game_over:
+            self.end_game(self.message, fatal=True)
+        # Known story actions may already have granted their rewards. Both
+        # registries reject duplicates, so one action can never pay out twice.
+        for reward in rewards:
+            self.add_item(reward)
+        for clue in self._rewards(interaction.clue_reward):
+            self.add_clue(clue)
+        for flag in self._rewards(interaction.flag_reward):
+            self.add_flag(flag)
+        new_clues = sorted(self.clues - old_clues)
+        if new_clues and not self.game_over:
+            names = [CLUES.get(clue, {}).get('name', clue) for clue in new_clues]
+            self.message += '\nNew clues: ' + ', '.join(names)
+            if self.popup is not None:
+                self.popup['text'] = self.message
+        return True
 
     def perform_action(self, action):
+        if not self.can_act() or not isinstance(action, str):
+            return False
+        action = self.normalize_action_id(action)
+        interaction = self.get_interaction(action)
+        return self.process_interaction(interaction) if interaction is not None else self._execute_action(action)
+
+    def _execute_action(self, action):
         if not self.can_act() or not isinstance(action, str):
             return False
         known = {key for _, key in self.action_cards_for_scene()}
@@ -608,7 +699,8 @@ class GameState:
             self.actions_by_location.setdefault(old_scene, []).append(action)
             self.action_history.append((old_scene, action))
             self.story_progress += spent
-        return spent > 0 or self.scene != old_scene or action in controls
+        return (spent > 0 or self.scene != old_scene or action in controls
+                or (action == 'stairs' and self.navigation_open))
 
     def record_interaction(self, interaction_id, *, message=None, repeatable=False):
         """Execute the reference action once; used decisions never repeat their effects."""
@@ -622,22 +714,24 @@ class GameState:
 
     @staticmethod
     def _matches_item(item, wanted):
+        left, right = resolve_item(item), resolve_item(wanted)
+        if left is not None and right is not None:
+            return left.item_id == right.item_id
         return str(getattr(item, 'name', item)).casefold() == str(getattr(wanted, 'name', wanted)).casefold()
 
     def has_item(self, wanted):
         return any(self._matches_item(item, wanted) for item in self.get_inventory())
 
     def add_item(self, item):
-        if self.has_item(item):
+        item = resolve_item(item)
+        if item is None or self.has_item(item):
             return False
-        if isinstance(item, str):
-            item = GameItem(item)
+        if hasattr(self.items, 'add_item'):
+            return self.items.add_item(item)
         if hasattr(self.items, 'add_items'):
-            self.items.add_items(item)
-        elif hasattr(self.items, 'add_item'):
-            self.items.add_item(item)
-        else:
-            self.items.append(item)
+            result = self.items.add_items(item)
+            return result is not False
+        self.items.append(item)
         return True
 
     def remove_item(self, wanted):
@@ -719,14 +813,14 @@ class GameState:
         self.encounter_warning = None
         self.encounter_warned = False
         self.killer_visible = False
-        self.decisions = self.room_remaining.setdefault(scene_id, SCENES[scene_id]['limit'])
+        self.decisions = self.room_remaining.setdefault(scene_id, self.locations[scene_id].decision_limit)
         self.actions_in_scene = self.room_actions.get(scene_id, 0)
         self.visited.add(scene_id)
         if feedback is None:
-            feedback = 'You return to ' + SCENES[scene_id]['title'] + '.' if already_visited else 'You enter ' + SCENES[scene_id]['title'] + '.'
+            feedback = 'You return to ' + self.locations[scene_id].name + '.' if already_visited else 'You enter ' + self.locations[scene_id].name + '.'
         if already_visited:
             feedback += f' Decisions here remain at {self.decisions}; used actions do not refresh.'
-        self.set_feedback(SCENES[scene_id]['title'], feedback, GOLD)
+        self.set_feedback(self.locations[scene_id].name, feedback, GOLD)
         if not already_visited and self.pursuit_active and (scene_id in ('upperlanding', 'nursery', 'study')):
             self.queue_encounter(scene_id, delay=4.6, warning='The staircase groans behind you. Slow, dragging steps are following you into this room. Hide or prepare for the Watcher.')
         elif not already_visited and scene_id == 'basement' and (self.noise >= 4):
@@ -786,7 +880,10 @@ class GameState:
     def use_item(self, item):
         if not self.can_act():
             return
-        item = str(getattr(item, 'name', item))
+        resolved = resolve_item(item)
+        if resolved is None:
+            return
+        item = resolved.name
         if item not in self.inventory:
             return
         if item == 'Bandage':
@@ -804,7 +901,7 @@ class GameState:
         elif item == 'Brass Key' and self.scene == 'basement':
             self.use_route('yard')
         else:
-            self.set_feedback('Inventory', f'{item} is ready. Some items are consumed automatically when you use them in an encounter or on a lock.', MUTED)
+            self.set_feedback(item, resolved.description or f'{item} is ready to use.', MUTED)
 
     def trigger_encounter(self, scene=None):
         scene = scene or self.scene
@@ -1021,7 +1118,9 @@ class GameState:
             self.queue_encounter(scene, 3.6, 'The heavy lid echoes off the stone walls. The breathing sound comes from outside the crypt door.')
 
     def decision_already_made(self, action):
-        return action not in TRAVEL_ACTIONS and (self.scene, action) in self.used_actions
+        interaction = self.get_interaction(action)
+        repeatable = interaction is not None and interaction.repeatable
+        return action not in TRAVEL_ACTIONS and not repeatable and (self.scene, action) in self.used_actions
 
     def show_decision_already_made(self, action):
         label = next((name for name, key in self.action_cards_for_scene() if key == action), None)
@@ -1091,7 +1190,7 @@ class GameState:
         scene = self.scene
         self.last_action = action
         if scene == 'road':
-            if action == 'tracks':
+            if action == 'footprints':
                 if char['traits']['Perception'] >= 2:
                     self.add_clue('two_trails')
                     self.set_feedback('Clue Found', 'You spot a second trail of prints turning back toward the road. Something walked in and then returned.', CYAN)
@@ -1392,8 +1491,5 @@ class GameState:
             return
 
     def action_cards_for_scene(self):
-        choices = {'road': [('Inspect footprints', 'tracks'), ('Search glove box', 'glovebox'), ('Enter the estate', 'gate'), ('Hide and listen', 'listen')], 'hall': [('Read the note', 'read_note'), ('Inspect portrait', 'portrait'), ('Go to dining room', 'dining'), ('Take staircase', 'stairs')], 'dining': [('Search pantry', 'pantry'), ('Check window', 'window'), ('Read message', 'message'), ('Search sideboard', 'sideboard')], 'study': [('Read ledger', 'ledger'), ('Inspect fuse panel', 'panel'), ('Search bookcase', 'bookcase'), ('Open desk drawer', 'drawer')], 'basement': [('Inspect generator', 'generator'), ('Try steel door', 'steeldoor'), ('Count tally marks', 'tallies')], 'yard': [('Break service gate', 'service_gate'), ('Search shed', 'shed'), ('Read footprints', 'yard_tracks')], 'upperlanding': [('Check floorboard', 'landing_floor'), ('Inspect railing', 'landing_rail'), ('Open cabinet', 'landing_cabinet'), ('Try nursery door', 'landing_door')], 'nursery': [('Inspect cradle', 'nursery_cradle'), ("Read child's diary", 'nursery_diary'), ('Wind music box', 'nursery_music'), ('Check window', 'nursery_window')], 'greenhouse': [('Search workbench', 'greenhouse_tools'), ('Adjust pipes', 'greenhouse_heat'), ('Escape via roof', 'greenhouse_glass'), ('Inspect roots', 'greenhouse_roots')], 'chapel': [('Inspect altar', 'chapel_altar'), ('Take candle', 'chapel_candle'), ('Ring old bell', 'chapel_bell'), ('Read prayer', 'chapel_prayer')], 'crypt': [('Open sarcophagus', 'crypt_coffin'), ('Take ritual page', 'crypt_page'), ('Read names', 'crypt_names'), ('Seal the tomb', 'crypt_seal')]}
-        actions = choices[self.scene][:]
-        if self.scene == 'yard' and 'Maintenance Log' in self.inventory and ('victim_count' in self.clues):
-            actions.append(('Confront the ghost', 'confront'))
-        return actions
+        return [(interaction.label, self.normalize_action_id(interaction.interaction_id))
+                for interaction in self.get_interactions()]

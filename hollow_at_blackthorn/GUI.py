@@ -26,6 +26,8 @@ class GUI:
         self.buttons = []
         self.show_inventory = False
         self.show_map = False
+        self.show_clues = False
+        self.selected_clue = None
         self._state = None
         self._images = {}
         self._scaled_images = {}
@@ -318,13 +320,9 @@ class GUI:
             self.draw_text("No decisions left. Travel is free.", x, y, font="small", color="danger")
             y += 26
         for i, spot in enumerate(hotspots):
-            if not isinstance(spot, dict):
-                continue
-            action_id = spot["ID"]
-            if action_id is None:
-                continue
-            label = spot.get("label", str(action_id).replace("_", " ").title())
-            if action_id in completed:
+            action_id = spot.interaction_id
+            label = spot.label
+            if action_id in completed and not spot.repeatable:
                 label = "USED: " + label
             column = i % 2
             row = i // 2
@@ -387,6 +385,7 @@ class GUI:
             ("Paths (Space)", {"type": "open_paths"}),
             ("Inventory (I)", {"type": "toggle_inventory"}),
             ("Map (M)", {"type": "toggle_map"}),
+            ("Clues (C)", {"type": "toggle_clues"}),
             ("Back", {"type": "go_back"}),
             ("Pause (Esc)", {"type": "pause_game"}),
         ]
@@ -418,13 +417,16 @@ class GUI:
             self.buttons.clear()
             self.draw_pause()
         elif state.encounter is not None:
-            self.show_inventory = self.show_map = False
+            self.show_inventory = self.show_map = self.show_clues = False
             self.buttons.clear()
             self.draw_encounter(state)
         elif state.navigation_open:
-            self.show_inventory = self.show_map = False
+            self.show_inventory = self.show_map = self.show_clues = False
             self.buttons.clear()
             self.draw_paths(state)
+        elif self.show_clues:
+            self.buttons.clear()
+            self.draw_clues(state)
         elif self.show_inventory:
             self.buttons.clear()
             self.draw_inventory(state)
@@ -459,6 +461,30 @@ class GUI:
         self.draw_wrapped(state.message, panel.x + 26, panel.bottom - 170,
                           panel.width - 52, font="small", max_lines=4)
         self.draw_button("Close (Esc)", (panel.right - 167, panel.bottom - 64, 140, 40), {"type": "close_overlay"})
+
+    def draw_clues(self, state):
+        panel = self._overlay("Clue Journal", (1120, 720))
+        clues = state.get_clue_journal()
+        if not clues:
+            self.draw_text("You have not discovered any clues yet.", panel.x + 26, panel.y + 90,
+                           color="second_text")
+        if clues and self.selected_clue not in {clue['id'] for clue in clues}:
+            self.selected_clue = clues[0]['id']
+        for index, clue in enumerate(clues):
+            self.draw_button(clue['name'], (panel.x + 26, panel.y + 74 + index * 27, 324, 24),
+                             {"type": "select_clue", "value": clue['id']})
+        details = state.get_clue_details(self.selected_clue)
+        if details:
+            left, top = panel.x + 380, panel.y + 80
+            top = self.draw_wrapped(details['name'], left, top, panel.width - 410,
+                                    font="title", color="highlights", max_lines=2)
+            top = self.draw_wrapped(details['description'], left, top + 24, panel.width - 410,
+                                    max_lines=13)
+            self.draw_text("HINT", left, top + 24, font="small", color="accent")
+            self.draw_wrapped(details['hint'], left, top + 54, panel.width - 410,
+                              font="small", color="second_text", max_lines=6)
+        self.draw_button("Close (Esc)", (panel.right - 167, panel.bottom - 64, 140, 40),
+                         {"type": "close_overlay"})
 
     def draw_paths(self, state):
         panel = self._overlay("Available Paths", (820, 560))
@@ -548,8 +574,8 @@ class GUI:
             if event.key == pygame.K_ESCAPE:
                 if self._state and self._state.navigation_open:
                     return {"type": "close_paths"}
-                if self.show_inventory or self.show_map:
-                    self.show_inventory = self.show_map = False
+                if self.show_inventory or self.show_map or self.show_clues:
+                    self.show_inventory = self.show_map = self.show_clues = False
                     return {"type": "ui_changed"}
                 if self._state and getattr(self._state, "game_started", False):
                     return {"type": "pause_game"}
@@ -557,13 +583,17 @@ class GUI:
                 return None
             if event.key == pygame.K_SPACE and self._state and self._state.game_started:
                 return {"type": "open_paths"}
+            if event.key == pygame.K_c and self._state and self._state.game_started:
+                self.show_clues = not self.show_clues
+                self.show_inventory = self.show_map = False
+                return {"type": "ui_changed"}
             if event.key == pygame.K_i and self._state and self._state.game_started:
                 self.show_inventory = not self.show_inventory
-                self.show_map = False
+                self.show_map = self.show_clues = False
                 return {"type": "ui_changed"}
             if event.key == pygame.K_m and self._state and self._state.game_started:
                 self.show_map = not self.show_map
-                self.show_inventory = False
+                self.show_inventory = self.show_clues = False
                 return {"type": "ui_changed"}
 
         if event.type != pygame.MOUSEBUTTONDOWN or event.button != 1:
@@ -573,13 +603,20 @@ class GUI:
             if not rect.collidepoint(event.pos):
                 continue
             kind = action["type"]
+            if kind == "select_clue":
+                self.selected_clue = action["value"]
+                return {"type": "ui_changed"}
+            if kind == "toggle_clues":
+                self.show_clues = not self.show_clues
+                self.show_inventory = self.show_map = False
+                return {"type": "ui_changed"}
             if kind == "toggle_inventory":
                 self.show_inventory = not self.show_inventory
-                self.show_map = False
+                self.show_map = self.show_clues = False
                 return {"type": "ui_changed"}
             if kind == "toggle_map":
                 self.show_map = not self.show_map
-                self.show_inventory = False
+                self.show_inventory = self.show_clues = False
                 return {"type": "ui_changed"}
             if kind == "close_overlay":
                 self.show_map = self.show_inventory = False
@@ -634,7 +671,7 @@ def run_gui(create_game, characters, check_ending):
                     if kind == "main_menu":
                         game = None
                         gui.update_game_state(None)
-                        gui.show_inventory = gui.show_map = False
+                        gui.show_inventory = gui.show_map = gui.show_clues = False
                         screen = "menu"
                     elif kind == "pause_game":
                         game.pause_game()
@@ -667,4 +704,4 @@ def run_gui(create_game, characters, check_ending):
 
 def perform_gui_interaction(game, interaction_id):
     """Delegate each choice to the gameplay rules exactly once."""
-    return game.perform_action(interaction_id)
+    return game.process_interaction(interaction_id)
