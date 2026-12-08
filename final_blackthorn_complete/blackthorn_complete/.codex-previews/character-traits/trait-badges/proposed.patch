@@ -1,0 +1,22 @@
+--- a/GUI.py
++++ b/GUI.py
+@@ -286,5 +286,18 @@
+             self.draw_wrapped(getattr(character, "summary", ""), 188, y + 58, self.width - 236, font="small", color="second_text", max_lines=2)
+             self.draw_wrapped(getattr(character, "special", ""), 188, y + 100, self.width - 236, font="small", color="highlights", max_lines=1)
+-            y += 145
++            traits = list(character.traits.items())
++            highest = max(value for _, value in traits)
++            x = 188
++            for trait, value in traits:
++                label = self.fonts["small"].render(trait.title(), True, self.colors["second_text"])
++                color = "highlights" if value == highest else "accent"
++                score = self.fonts["normal"].render(str(value), True, self.colors[color])
++                rect = pygame.Rect(x, y + 120, label.get_width() + score.get_width() + 34, 28)
++                badge_fill = tuple(int(channel * 0.18) for channel in self.colors[color])
++                pygame.draw.rect(self.screen, badge_fill, rect, border_radius=5)
++                self.screen.blit(label, (rect.x + 10, rect.y + 6))
++                self.screen.blit(score, (rect.right - score.get_width() - 10, rect.y + 4))
++                x = rect.right + 10
++            y += 160
+ 
+     def draw_header(self, state):
