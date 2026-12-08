@@ -1,0 +1,43 @@
+--- a/GameState.py
++++ b/GameState.py
+@@ -35,6 +35,8 @@
+ # Feedback colors are theme keys understood by the GUI.
+ CYAN, GOLD, GREEN, RED, MUTED = 'accent', 'highlights', 'status', 'danger', 'second_text'
+ TRAVEL_ACTIONS = frozenset(('gate', 'dining', 'stairs', 'steeldoor', 'continue', 'paths', 'back'))
++ENDING_ACTIONS = frozenset(('service_gate', 'confront', 'greenhouse_glass',
++                            'chapel_altar', 'crypt_seal'))
+ 
+ SCENES = {'road': {'title': 'The Stranded Car',
+           'number': 1,
+@@ -740,7 +742,7 @@
+             self.actions_by_location.setdefault(old_scene, []).append(action)
+             self.action_history.append((old_scene, action))
+             self.story_progress += spent
+-        return (spent > 0 or self.scene != old_scene or action in controls
++        return (self.game_over or spent > 0 or self.scene != old_scene or action in controls
+                 or (action == 'stairs' and self.navigation_open))
+ 
+     def record_interaction(self, interaction_id, *, message=None, repeatable=False):
+@@ -817,11 +819,11 @@
+         if not self.can_act():
+             return False
+         for scene, room in self.locations.items():
+-            if self.get_remaining_decisions(scene) <= 0:
+-                continue
+             for interaction in room.get_interaction_spots():
+                 action = self.normalize_action_id(interaction.interaction_id)
+                 if action in TRAVEL_ACTIONS:
++                    continue
++                if action not in ENDING_ACTIONS and self.get_remaining_decisions(scene) <= 0:
+                     continue
+                 if not interaction.repeatable and (scene, action) in self.used_actions:
+                     continue
+@@ -1252,7 +1254,7 @@
+         if self.decision_already_made(action):
+             self.show_decision_already_made(action)
+             return
+-        if not self.spend_decision():
++        if action not in ENDING_ACTIONS and not self.spend_decision():
+             return
+         char = self.current_character()
+         scene = self.scene

@@ -17,9 +17,9 @@ class GUI:
         pygame.init()
 
         self._theme = self.choose_theme(theme_name)
-        self.width = 1280
+        self.width = 1200
         self.height = 800
-        self.screen = pygame.display.set_mode((self.width, self.height))
+        self.screen = pygame.display.set_mode((self.width, self.height), pygame.RESIZABLE)
         pygame.display.set_caption("The Hollow at Blackthorn")
         self.clock = pygame.time.Clock()
 
@@ -283,9 +283,22 @@ class GUI:
                 self.draw_image(portrait, (48, y, 120, 120))
             self.draw_button(f"{name} - {role}".strip(" -"), (188, y, self.width - 236, 54),
                              {"type": "select_character", "value": key})
-            self.draw_wrapped(getattr(character, "summary", ""), 188, y + 58, self.width - 236, font="small", color="second_text", max_lines=2)
-            self.draw_wrapped(getattr(character, "special", ""), 188, y + 100, self.width - 236, font="small", color="highlights", max_lines=1)
-            y += 145
+            traits = list(character.traits.items())
+            highest = max(value for _, value in traits)
+            x = 188
+            for trait, value in traits:
+                label = self.fonts["small"].render(trait.title(), True, self.colors["second_text"])
+                color = "highlights" if value == highest else "accent"
+                score = self.fonts["normal"].render(str(value), True, self.colors[color])
+                rect = pygame.Rect(x, y + 62, label.get_width() + score.get_width() + 34, 28)
+                badge_fill = tuple(int(channel * 0.18) for channel in self.colors[color])
+                pygame.draw.rect(self.screen, badge_fill, rect, border_radius=5)
+                self.screen.blit(label, (rect.x + 10, rect.y + 6))
+                self.screen.blit(score, (rect.right - score.get_width() - 10, rect.y + 4))
+                x = rect.right + 10
+            self.draw_wrapped(getattr(character, "summary", ""), 188, y + 96, self.width - 236, font="small", color="second_text", max_lines=2)
+            self.draw_wrapped(getattr(character, "special", ""), 188, y + 138, self.width - 236, font="small", color="highlights", max_lines=1)
+            y += 160
 
     def draw_header(self, state):
         self.draw_panel((24, 16, self.width - 48, 70))
@@ -540,7 +553,11 @@ class GUI:
 
     def draw_game_over(self, state):
         panel = self._overlay(state.ending_title or "Game Over", (900, 540))
-        self.draw_wrapped(str(getattr(state, "ending", "")), panel.x + 26, panel.y + 94, panel.width - 52)
+        text_x = panel.x + 26
+        if state.killer_visible:
+            self.draw_image("the_watcher.png", (text_x, panel.y + 80, 250, 350), cover=False)
+            text_x += 280
+        self.draw_wrapped(str(getattr(state, "ending", "")), text_x, panel.y + 94, panel.right - text_x - 26)
         self.draw_button("Main Menu", (panel.x + 26, panel.bottom - 74, 174, 44), {"type": "main_menu"})
 
     def draw(self, state=None):

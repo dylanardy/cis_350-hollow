@@ -35,6 +35,8 @@ _ALTERNATIVE_REQUIREMENTS = {
 # Feedback colors are theme keys understood by the GUI.
 CYAN, GOLD, GREEN, RED, MUTED = 'accent', 'highlights', 'status', 'danger', 'second_text'
 TRAVEL_ACTIONS = frozenset(('gate', 'dining', 'stairs', 'steeldoor', 'continue', 'paths', 'back'))
+ENDING_ACTIONS = frozenset(('service_gate', 'confront', 'greenhouse_glass',
+                            'chapel_altar', 'crypt_seal'))
 
 SCENES = {'road': {'title': 'The Stranded Car',
           'number': 1,
@@ -712,6 +714,7 @@ class GameState:
             self.message += '\nNew clues: ' + ', '.join(names)
             if self.popup is not None:
                 self.popup['text'] = self.message
+        self.check_decisions_exhausted()
         return True
 
     def perform_action(self, action):
@@ -739,7 +742,7 @@ class GameState:
             self.actions_by_location.setdefault(old_scene, []).append(action)
             self.action_history.append((old_scene, action))
             self.story_progress += spent
-        return (spent > 0 or self.scene != old_scene or action in controls
+        return (self.game_over or spent > 0 or self.scene != old_scene or action in controls
                 or (action == 'stairs' and self.navigation_open))
 
     def record_interaction(self, interaction_id, *, message=None, repeatable=False):
@@ -812,10 +815,33 @@ class GameState:
     def get_encounter(self):
         return ENCOUNTERS.get(self.encounter)
 
+    def check_decisions_exhausted(self):
+        if not self.can_act():
+            return False
+        for scene, room in self.locations.items():
+            for interaction in room.get_interaction_spots():
+                action = self.normalize_action_id(interaction.interaction_id)
+                if action in TRAVEL_ACTIONS:
+                    continue
+                if action not in ENDING_ACTIONS and self.get_remaining_decisions(scene) <= 0:
+                    continue
+                if not interaction.repeatable and (scene, action) in self.used_actions:
+                    continue
+                if self.can_perform_interaction(interaction):
+                    return False
+        self.end_game(
+            'You have exhausted every opportunity. No escape or ritual remains. '
+            'The Watcher appears before you, raises its blade, and strikes. '
+            'Blackthorn claims another victim.', fatal=True, title='ENDING: CLAIMED BY THE WATCHER')
+        self.killer_visible = True
+        return True
+
     def update(self, dt):
         if dt < 0:
             raise ValueError('dt must not be negative')
         if not self.game_started or self.game_over or self.paused:
+            return
+        if self.check_decisions_exhausted():
             return
         if self.encounter_pending is not None:
             self.encounter_delay -= dt
@@ -1228,7 +1254,7 @@ class GameState:
         if self.decision_already_made(action):
             self.show_decision_already_made(action)
             return
-        if not self.spend_decision():
+        if action not in ENDING_ACTIONS and not self.spend_decision():
             return
         char = self.current_character()
         scene = self.scene

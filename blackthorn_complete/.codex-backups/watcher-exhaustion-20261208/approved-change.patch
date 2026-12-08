@@ -1,0 +1,59 @@
+--- a/GameState.py
++++ b/GameState.py
+@@ -712,6 +712,7 @@
+             self.message += '\nNew clues: ' + ', '.join(names)
+             if self.popup is not None:
+                 self.popup['text'] = self.message
++        self.check_decisions_exhausted()
+         return True
+ 
+     def perform_action(self, action):
+@@ -812,10 +813,33 @@
+     def get_encounter(self):
+         return ENCOUNTERS.get(self.encounter)
+ 
++    def check_decisions_exhausted(self):
++        if not self.can_act():
++            return False
++        for scene, room in self.locations.items():
++            if self.get_remaining_decisions(scene) <= 0:
++                continue
++            for interaction in room.get_interaction_spots():
++                action = self.normalize_action_id(interaction.interaction_id)
++                if action in TRAVEL_ACTIONS:
++                    continue
++                if not interaction.repeatable and (scene, action) in self.used_actions:
++                    continue
++                if self.can_perform_interaction(interaction):
++                    return False
++        self.end_game(
++            'You have exhausted every opportunity. No escape or ritual remains. '
++            'The Watcher appears before you, raises its blade, and strikes. '
++            'Blackthorn claims another victim.', fatal=True, title='ENDING: CLAIMED BY THE WATCHER')
++        self.killer_visible = True
++        return True
++
+     def update(self, dt):
+         if dt < 0:
+             raise ValueError('dt must not be negative')
+         if not self.game_started or self.game_over or self.paused:
++            return
++        if self.check_decisions_exhausted():
+             return
+         if self.encounter_pending is not None:
+             self.encounter_delay -= dt
+--- a/GUI.py
++++ b/GUI.py
+@@ -540,7 +540,11 @@
+ 
+     def draw_game_over(self, state):
+         panel = self._overlay(state.ending_title or "Game Over", (900, 540))
+-        self.draw_wrapped(str(getattr(state, "ending", "")), panel.x + 26, panel.y + 94, panel.width - 52)
++        text_x = panel.x + 26
++        if state.killer_visible:
++            self.draw_image("the_watcher.png", (text_x, panel.y + 80, 250, 350), cover=False)
++            text_x += 280
++        self.draw_wrapped(str(getattr(state, "ending", "")), text_x, panel.y + 94, panel.right - text_x - 26)
+         self.draw_button("Main Menu", (panel.x + 26, panel.bottom - 74, 174, 44), {"type": "main_menu"})
+ 
+     def draw(self, state=None):
