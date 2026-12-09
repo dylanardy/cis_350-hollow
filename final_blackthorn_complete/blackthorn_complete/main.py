@@ -6,6 +6,7 @@ from GameState import GameState
 from Items import Inventory
 import time
 from Clues import CLUES
+from GUI import run_gui
 
 # ==================================================
 # 1. CREATE THE GAME WORLD
@@ -621,3 +622,4 @@ def main():
 # Run the main function when this file is executed
 if __name__ == "__main__":
     main()
+    run_gui(create_game, Characters, check_ending)
